@@ -1,0 +1,345 @@
+{
+  "name": "Design Taste Memory Logger via Telegram",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "1fa30a47-a7eb-485e-88b9-52e697b09ca0",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        240
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram_credentials_placeholder",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const message = items[0].json.message;\nconst caption = message.caption || \"\";\nconst photo = message.photo;\n\nif (!photo || photo.length === 0) {\n  throw new Error(\"Please send an image with a caption containing 'good', 'mid', or 'bad'.\");\n}\n\n// Get the highest resolution photo (last in the array)\nconst largestPhoto = photo[photo.length - 1];\nconst fileId = largestPhoto.file_id;\n\n// Parse caption: \"good simple minimal style\" -> tier: \"good\", notes: \"simple minimal style\"\nconst captionTrimmed = caption.trim();\nconst firstWord = captionTrimmed.split(/\\s+/)[0].toLowerCase();\n\nlet tier = \"\";\nlet notes = \"\";\n\nif ([\"good\", \"mid\", \"bad\"].includes(firstWord)) {\n  tier = firstWord;\n  notes = captionTrimmed.substring(firstWord.length).trim();\n} else {\n  throw new Error(\"Caption must start with 'good', 'mid', or 'bad'. Example: 'good love the colors'\");\n}\n\nreturn [{\n  json: {\n    chatId: message.chat.id,\n    fileId: fileId,\n    tier: tier,\n    notes: notes || \"No additional notes.\",\n    date: new Date().toISOString().split('T')[0]\n  }\n}];"
+      },
+      "id": "2da20a47-a7eb-485e-88b9-52e697b09ca1",
+      "name": "Parse Caption",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getFile",
+        "fileId": "={{ $json.fileId }}"
+      },
+      "id": "3da20a47-a7eb-485e-88b9-52e697b09ca2",
+      "name": "Get Photo Details",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        820,
+        240
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram_credentials_placeholder",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/bot{{$credentials.telegramApi.token}}/{{$json.file_path}}",
+        "responseFormat": "file",
+        "options": {}
+      },
+      "id": "4da20a47-a7eb-485e-88b9-52e697b09ca3",
+      "name": "Download Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headers": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "llama-3.2-11b-vision-preview"
+            },
+            {
+              "name": "messages",
+              "value": "=[{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"Analyze this image and respond ONLY in this exact format, one line per field:\\nColors: [dominant colors, max 3]\\nComposition: [layout type in a few words]\\nLighting: [lighting style]\\nMood: [1-3 words]\\nClutter: [low / medium / high]\"}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/jpeg;base64,{{ $binary.data.toBase64() }}\"}}]}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5da20a47-a7eb-485e-88b9-52e697b09ca4",
+      "name": "Analyze with Groq Vision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        240
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "groq_api_placeholder",
+          "name": "Groq API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const responseText = items[0].json.choices[0].message.content;\n\nconst lines = responseText.split('\\n');\nlet tags = {\n  color: '',\n  composition: '',\n  lighting: '',\n  mood: '',\n  clutter: ''\n};\n\nlines.forEach(line => {\n  const lower = line.toLowerCase();\n  if (lower.startsWith('colors:')) tags.color = line.replace(/Colors:\\s*/i, '').trim();\n  else if (lower.startsWith('composition:')) tags.composition = line.replace(/Composition:\\s*/i, '').trim();\n  else if (lower.startsWith('lighting:')) tags.lighting = line.replace(/Lighting:\\s*/i, '').trim();\n  else if (lower.startsWith('mood:')) tags.mood = line.replace(/Mood:\\s*/i, '').trim();\n  else if (lower.startsWith('clutter:')) tags.clutter = line.replace(/Clutter:\\s*/i, '').trim();\n});\n\n// Get data from step 2 (Parse Caption)\nconst meta = $('Parse Caption').first().json;\n\nreturn [{\n  json: {\n    ...meta,\n    tags: tags\n  }\n}];"
+      },
+      "id": "6da20a47-a7eb-485e-88b9-52e697b09ca5",
+      "name": "Parse Groq Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "fileId": {
+          "__rl": true,
+          "value": "root",
+          "mode": "id"
+        },
+        "name": "={{ $json.tier.toUpperCase() }}_{{ $json.date }}_{{ Math.floor(Math.random() * 1000) }}.jpg",
+        "parents": [
+          "=root"
+        ],
+        "options": {}
+      },
+      "id": "7da20a47-a7eb-485e-88b9-52e697b09ca6",
+      "name": "Upload to Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1700,
+        240
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google_drive_credentials_placeholder",
+          "name": "Google Drive API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "google_sheet_id_placeholder",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $('Parse Groq Output').first().json.date }}",
+            "tier": "={{ $('Parse Groq Output').first().json.tier }}",
+            "filename_or_link": "={{ $json.webViewLink }}",
+            "your_notes": "={{ $('Parse Groq Output').first().json.notes }}",
+            "ai_tags_color": "={{ $('Parse Groq Output').first().json.tags.color }}",
+            "ai_tags_composition": "={{ $('Parse Groq Output').first().json.tags.composition }}",
+            "ai_tags_mood": "={{ $('Parse Groq Output').first().json.tags.mood }}",
+            "ai_tags_clutter": "={{ $('Parse Groq Output').first().json.tags.clutter }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "8da20a47-a7eb-485e-88b9-52e697b09ca7",
+      "name": "Write to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        240
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google_sheets_credentials_placeholder",
+          "name": "Google Sheets API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Groq Output').first().json.chatId }}",
+        "text": "=✅ *Logged successfully!*\n\n*Tier:* {{ $('Parse Groq Output').first().json.tier.toUpperCase() }}\n*Notes:* {{ $('Parse Groq Output').first().json.notes }}\n*Color:* {{ $('Parse Groq Output').first().json.tags.color }}\n*Clutter:* {{ $('Parse Groq Output').first().json.tags.clutter }}\n\nFile stored in Google Drive."
+      },
+      "id": "9da20a47-a7eb-485e-88b9-52e697b09ca8",
+      "name": "Reply to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2140,
+        240
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram_credentials_placeholder",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.message.chat.id }}",
+        "text": "=❌ *Error processing your message:*\n{{ $json.error.message }}\n\nMake sure to send an image with a caption like:\n`good minimal white style`"
+      },
+      "id": "ada20a47-a7eb-485e-88b9-52e697b09ca9",
+      "name": "Error Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1040,
+        460
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram_credentials_placeholder",
+          "name": "Telegram Bot API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Caption",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Caption": {
+      "main": [
+        [
+          {
+            "node": "Get Photo Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Photo Details": {
+      "main": [
+        [
+          {
+            "node": "Download Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image": {
+      "main": [
+        [
+          {
+            "node": "Analyze with Groq Vision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze with Groq Vision": {
+      "main": [
+        [
+          {
+            "node": "Parse Groq Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Groq Output": {
+      "main": [
+        [
+          {
+            "node": "Upload to Google Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Google Drive": {
+      "main": [
+        [
+          {
+            "node": "Write to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Reply to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
